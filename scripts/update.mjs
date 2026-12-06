@@ -407,5 +407,93 @@ for (const [key, cfg] of Object.entries(SECTIONS)){
   sections[key] = list;
 }
 
-writeFileSync('data/news.json', JSON.stringify({ updated: new Date().toISOString(), sortedBy: ranked.length ? 'views' : 'latest', history: HISTORY, ...sections, articles }, null, 1));
+
+// ── 손에 잡히는 경제(유튜브): 최신 영상 목록(RSS) + Gemini가 영상을 보고 쓰는 긴 요약 ──
+const SON_NAME = '손에 잡히는 경제';
+const normN = t => String(t || '').replace(/\s/g, '').toLowerCase();
+async function resolveSonChannel(prev){
+  if (process.env.SON_CHANNEL_ID) return { id: process.env.SON_CHANNEL_ID, title: SON_NAME };
+  if (prev?.channel?.id) return prev.channel;
+  const cands = [];
+  // 1) 채널 검색(채널만 보기 필터)
+  const h1 = await ytFetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(SON_NAME)}&hl=ko&gl=KR&sp=${encodeURIComponent('EgIQAg==')}`);
+  for (const m of h1.matchAll(/"channelRenderer":\{"channelId":"(UC[\w-]{22})"/g)){
+    const seg = h1.slice(m.index, m.index + 2500);
+    const t = (seg.match(/"title":\{"simpleText":"((?:[^"\\]|\\.)*)"/) || [])[1];
+    if (t) cands.push({ id: m[1], title: JSON.parse(`"${t}"`) });
+  }
+  // 2) 못 찾으면 영상 검색 결과의 채널명·채널 ID에서 찾기
+  if (!cands.some(c => normN(c.title).includes(normN(SON_NAME)))){
+    const h2 = await ytFetch(`https://www.youtube.com/results?search_query=${encodeURIComponent(SON_NAME)}&hl=ko&gl=KR`);
+    for (const m of h2.matchAll(/"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"[^]{0,400}?"browseId":"(UC[\w-]{22})"/g)) cands.push({ id: m[2], title: JSON.parse(`"${m[1]}"`) });
+  }
+  console.log('손경제 채널 후보:', [...new Map(cands.map(c => [c.id, c])).values()].slice(0, 6).map(c => `${c.title}(${c.id})`).join(' | ') || '없음');
+  return cands.find(c => normN(c.title) === normN(SON_NAME)) || cands.find(c => normN(c.title).includes(normN(SON_NAME))) || null;
+}
+async function sonVideos(channel){
+  const xml = await ytFetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channel.id}`);
+  return xml.split('<entry>').slice(1).map(e => {
+    const id = (e.match(/<yt:videoId>([\w-]{11})</) || [])[1], title = (e.match(/<title>([\s\S]*?)<\/title>/) || [])[1];
+    const href = (e.match(/<link rel="alternate" href="([^"]+)"/) || [])[1] || '';
+    return id && title && !/\/shorts\//.test(href) ? { id, title: dec(title), published: (e.match(/<published>([^<]+)</) || [])[1] || '', views: +((e.match(/<media:statistics views="(\d+)"/) || [])[1] || 0), link: `https://www.youtube.com/watch?v=${id}` } : null;
+  }).filter(Boolean);
+}
+async function summarizeVideo(v){
+  const key = process.env.GEMINI_API_KEY; if (!key) return null;
+  const prompt = `당신은 사회초년생에게 경제를 설명해 주는 친절한 선생님입니다. 첨부된 유튜브 영상(MBC 라디오 '손에 잡히는 경제')을 끝까지 보고 한국어 '~해요'체로 자세히 요약하세요.
+영상 제목: ${v.title}
+영상에 나오지 않은 내용은 지어내지 말고, 확실하지 않은 숫자는 쓰지 마세요. 마크다운은 최소한만 쓰세요: **굵은 소제목**과 '- ' 목록만 사용, '#' 제목·표 금지.
+형식:
+**한 줄 핵심** — 1문장
+**방송 개요** — 누가 어떤 주제로 이야기하는지 2~3문장
+**주제별 상세 요약** — 주제 3~5개, 각각 **소제목** 한 줄 + 6~10문장(주장, 근거와 숫자, 배경, 반론이나 한계까지)
+**알아둘 용어** — 3~5개, '- 용어: 쉬운 설명'
+**내 돈과 연결해서 보면** — 사회초년생 관점 체크포인트 3~4개('- ' 목록). 특정 종목·상품·지역의 매수·매도 권유는 절대 금지
+**더 생각해볼 질문** — 2개
+전체 분량은 한국어 2,000~3,500자.`;
+  const parts = [{ fileData: { fileUri: v.link } }, { text: prompt }];
+  let lastErr = '';
+  for (const m of [GOOD_MODEL, ...MODELS].filter((x, i, a) => x && a.indexOf(x) === i)){
+    for (const lowRes of [true, false]){
+      const body = JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.3, maxOutputTokens: 8192, ...(lowRes ? { mediaResolution: 'MEDIA_RESOLUTION_LOW' } : {}) } });
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+        method: 'POST', signal: AbortSignal.timeout(300000), headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body }).catch(e => ({ ok: false, status: 0, json: async () => ({ error: { message: e.message } }) }));
+      const j = await r.json().catch(() => ({}));
+      if (r.ok){
+        const t = (j.candidates?.[0]?.content?.parts || []).filter(x => !x.thought).map(x => x.text || '').join('').trim();
+        if (t.length < 400) return { err: '요약이 너무 짧음' };
+        if (GOOD_MODEL !== m){ GOOD_MODEL = m; console.log('Gemini 모델 사용:', m); }
+        return { text: t };
+      }
+      lastErr = `${m} ${r.status} ${JSON.stringify(j.error || j).slice(0, 160)}`;
+      if (r.status === 400 && lowRes && /resolution|media/i.test(lastErr)) continue;   // 해상도 옵션을 못 받는 모델이면 옵션 없이 재시도
+      break;
+    }
+    if (!/ (404|429) /.test(' ' + lastErr.split(' ').slice(0, 2).join(' ') + ' ')) break;   // 모델 없음·한도 초과만 다음 모델로
+  }
+  return { err: lastErr || '요약 실패' };
+}
+let son = null;
+try {
+  let prevSon = null; try { prevSon = JSON.parse(readFileSync('data/news.json', 'utf8')).son || null; } catch {}
+  const channel = await resolveSonChannel(prevSon);
+  if (!channel){ console.warn('손에 잡히는 경제 채널을 찾지 못했어요(SON_CHANNEL_ID로 직접 지정 가능). 이전 목록 유지'); son = prevSon; }
+  else {
+    const prevMap = new Map((prevSon?.videos || []).map(v => [v.id, v]));
+    const list = (await sonVideos(channel)).slice(0, Number(process.env.SON_KEEP || 10));
+    for (const v of list){ const o = prevMap.get(v.id); if (o){ if (o.summary) v.summary = o.summary; if (o.fail) v.fail = o.fail; } }
+    let n = 0;
+    for (const v of list){
+      if (v.summary || (v.fail || 0) >= 2 || n >= Number(process.env.SON_N || 3) || !process.env.GEMINI_API_KEY) continue;
+      n++; await sleep(7000);
+      const res = await summarizeVideo(v);
+      if (res?.text){ v.summary = res.text; delete v.fail; console.log('🎙️ 요약 완료:', v.title.slice(0, 40), `(${res.text.length}자)`); }
+      else { v.fail = (v.fail || 0) + 1; console.warn('🎙️ 요약 실패:', v.title.slice(0, 30), res?.err); }
+    }
+    son = { channel, updated: new Date().toISOString(), videos: list };
+    console.log(`손에 잡히는 경제: ${list.length}편 (요약 ${list.filter(v => v.summary).length}편)`);
+  }
+} catch (e) { console.warn('손에 잡히는 경제 수집 실패', e.message); try { son = JSON.parse(readFileSync('data/news.json', 'utf8')).son || null; } catch {} }
+
+writeFileSync('data/news.json', JSON.stringify({ updated: new Date().toISOString(), sortedBy: ranked.length ? 'views' : 'latest', history: HISTORY, ...sections, ...(son ? { son } : {}), articles }, null, 1));
 console.log(`저장 완료: ${articles.length}건`);

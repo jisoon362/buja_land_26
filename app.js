@@ -196,7 +196,7 @@ window.addEventListener('popstate', e => {
   const s = e.state; if (s) render(s.view, s.arg); else render('home');
 });
 function render(view = 'home', arg){
-  ({ home, news, article, lesson, concepts, quizzes, videos, rewards, notes, stocks, stock, realty, realtyItem }[view] || home)(arg);
+  ({ home, news, article, lesson, concepts, quizzes, videos, rewards, notes, stocks, stock, realty, realtyItem, son, sonItem }[view] || home)(arg);
   addTab(view);
 }
 /* 하단 탭바 (엄지로 누르기 쉽게) */
@@ -225,19 +225,21 @@ function wire(){
 const getA = id => DATA.articles.find(a => a.id === id);
 
 /* ---------- 홈: 경제 / 증시 / 부동산을 바로 보여줌 ---------- */
-const HOME_TABS = [['news', '📰 경제'], ['stocks', '📈 증시'], ['realty', '🏢 부동산']];
+const HOME_TABS = [['news', '📰 경제'], ['stocks', '📈 증시'], ['realty', '🏢 부동산'], ['son', '🎙️ 손경제']];
 function home(){
   const p = profile();
   const today = kstDay();
   const doneToday = Object.values(p.done).filter(d => d === today).length;
   const tab = HOME_TABS.some(t => t[0] === store.get('hometab', 'news')) ? store.get('hometab', 'news') : 'news';
-  const item = { news: 'article', stocks: 'stock', realty: 'realtyItem' }[tab];
-  const rows = tab === 'news' ? (DATA.articles || []) : (DATA[tab] || []).filter(a => a.kind !== 'warn');
+  const item = { news: 'article', stocks: 'stock', realty: 'realtyItem', son: 'sonItem' }[tab];
+  const rows = tab === 'news' ? (DATA.articles || []) : tab === 'son' ? (DATA.son?.videos || []).filter(v => v.summary) : (DATA[tab] || []).filter(a => a.kind !== 'warn');
   const card = a => `<div class="news" role="button" tabindex="0" data-go="${item}" data-arg="${esc(a.id)}">
       ${p.done[a.id] ? '<span class="done-badge">✔ 학습 완료</span>' : ''}
       <span class="tag ${a.kind === 'warn' ? 'warn' : ''}">${esc(tab === 'news' ? (a.sample ? '샘플' : a.rank ? '🔥 조회수 ' + a.rank + '위' : '오늘의 이슈') : a.kindLabel || '')}</span>${tab !== 'news' && a.summary ? '<span class="tag lesson">📝 요약·퀴즈</span>' : ''}
       <div class="src">${esc(a.source || '')} ${a.pubDate ? '· ' + esc(a.pubDate.slice(5, 10).replace('-', '/')) : ''}</div>
       <h3>${esc(a.title)}</h3>${a.question && tab === 'news' ? `<div class="q">${esc(a.question)}</div>` : ''}</div>`;
+  const sCard = v => `<div class="news" role="button" tabindex="0" data-go="sonItem" data-arg="${esc(v.id)}"><span class="tag">🎙️ 손에 잡히는 경제</span>
+      <div class="src">MBC 라디오 ${v.published ? '· ' + esc(v.published.slice(5, 10).replace('-', '/')) : ''}</div><h3>${esc(v.title)}</h3></div>`;
   $app.innerHTML = `
   <div class="wrap">
     <div class="hero slim">
@@ -251,7 +253,7 @@ function home(){
     </div>
     <div class="seg homeseg">${HOME_TABS.map(([k, l]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="date">${esc(DATA.updated ? DATA.updated.slice(0, 10) + ' 업데이트' : '')}${tab === 'news' && DATA.sortedBy === 'views' ? ' · 🔥 조회수 순' : ' · 최신순'}</div>
-    ${rows.slice(0, 6).map(card).join('') || '<div class="empty">아직 기사가 없어요. 다음 자동 업데이트(매일 아침) 후 나타나요</div>'}
+    ${rows.slice(0, 6).map(tab === 'son' ? sCard : card).join('') || '<div class="empty">아직 기사가 없어요. 다음 자동 업데이트(매일 아침) 후 나타나요</div>'}
     ${rows.length > 6 || tab !== 'news' ? `<button class="cta ghost" data-go="${tab}" style="margin-bottom:12px">${HOME_TABS.find(t => t[0] === tab)[1]} 전체 보기 →</button>` : ''}
     <div class="menu">
       <div role="button" tabindex="0" data-go="concepts"><span class="em">💡</span><b>오늘의 개념</b><small>개념 정리 + 미니퀴즈</small></div>
@@ -346,6 +348,29 @@ function sectionItem(key, id){
   if (a.summary?.length) document.getElementById('stgo').onclick = () => startLesson(a);
   const ta = document.getElementById('stta'), sv = document.getElementById('stsv'); let t;
   ta.oninput = () => { clearTimeout(t); t = setTimeout(() => { upsertNote(nkey, { aid: a.id, cat: catOfId(a.id), term: C.noteTerm, title: a.title, text: ta.value }); sv.textContent = ta.value.trim() ? '저장됨 ✓' : ''; }, 500); };
+}
+/* ---------- 손에 잡히는 경제 (영상 긴 요약) ---------- */
+function son(){
+  const list = (DATA.son?.videos || []).filter(v => v.summary);
+  $app.innerHTML = topbar('🎙️ 손에 잡히는 경제') + `<div class="wrap">
+    <div class="tipcard"><b>💡 이렇게 만들어져요</b><ul><li>MBC 라디오 '손에 잡히는 경제' 최신 영상을 AI가 보고 정리했어요</li><li>AI 요약은 틀릴 수 있으니 중요한 숫자는 영상에서 다시 확인해요</li></ul></div>
+    ${list.map(v => `<div class="news" role="button" tabindex="0" data-go="sonItem" data-arg="${esc(v.id)}"><span class="tag">🎙️ 영상 요약</span>
+      <div class="src">${v.published ? esc(v.published.slice(0, 10)) : ''}</div><h3>${esc(v.title)}</h3></div>`).join('') || '<div class="empty">아직 요약이 없어요. 다음 자동 업데이트 후 나타나요</div>'}</div>`;
+  wire();
+}
+function sonItem(id){
+  const v = (DATA.son?.videos || []).find(x => x.id === id); if (!v) return son();
+  const nkey = 'st:son:' + v.id, cur = notesAll().find(n => n.key === nkey);
+  const body = esc(v.summary || '').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').split('\n').map(l => l.trim() ? (/^[-*] /.test(l) ? `<p class="sli">• ${l.replace(/^[-*] /, '')}</p>` : `<p>${l}</p>`) : '').join('');
+  $app.innerHTML = topbar('영상 요약') + `<div class="wrap article">
+    <div class="meta">손에 잡히는 경제 ${v.published ? '· ' + esc(v.published.slice(0, 10)) : ''}</div><h2>${esc(v.title)}</h2>
+    <a class="linkbtn" target="_blank" rel="noopener" href="${esc(v.link)}">▶️ 유튜브에서 영상 보기</a>
+    <div class="body son">${body}<div class="note">AI가 영상을 보고 정리한 요약이라 틀린 부분이 있을 수 있어요.</div></div>
+    <div class="note-card"><b>📒 내 경제노트</b>
+      <textarea id="stta" class="stta" placeholder="영상에서 알게 된 점을 적어보세요" rows="4">${esc(cur?.text || '')}</textarea><div class="saved" id="stsv"></div></div></div>`;
+  wire();
+  const ta = document.getElementById('stta'), sv = document.getElementById('stsv'); let t;
+  ta.oninput = () => { clearTimeout(t); t = setTimeout(() => { upsertNote(nkey, { aid: v.id, cat: 'econ', term: '경제', title: v.title, text: ta.value }); sv.textContent = ta.value.trim() ? '저장됨 ✓' : ''; }, 500); };
 }
 const stocks = () => section('stocks'), stock = id => sectionItem('stocks', id);
 const realty = () => section('realty'), realtyItem = id => sectionItem('realty', id);
