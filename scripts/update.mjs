@@ -121,7 +121,9 @@ function pickConcept(a, pool = BANK){
   const relFresh = related.filter(x => !HISTORY[x.c.term]);
   const relOld = related.filter(x => HISTORY[x.c.term]).sort((x, y) => HISTORY[x.c.term].localeCompare(HISTORY[y.c.term]) || y.s - x.s);
   const anyFresh = rank(open.filter(c => !HISTORY[c.term]));
-  const best = (relFresh[0] || relOld[0] || anyFresh[0] || rank(open.length ? open : pool)[0]).c;
+  // 제목에 개념 키워드가 직접 들어 있으면(점수 3 이상) 최근에 썼더라도 관련성을 우선한다(앱의 '심화 설명'이 겹침을 보완)
+  const strong = related.find(x => x.s >= 3);
+  const best = (strong || relFresh[0] || relOld[0] || anyFresh[0] || rank(open.length ? open : pool)[0]).c;
   USED_TODAY.add(best.term); HISTORY[best.term] = TODAY;
   return best;
 }
