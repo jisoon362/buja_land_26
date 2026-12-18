@@ -110,7 +110,7 @@ ${article.hint ? '※ ' + article.hint + '\n' : ''}
 }
 
 // API 없이: 기사와 가장 잘 맞는 개념을 고르되, 오늘 이미 쓴 개념·최근 며칠간 쓴 개념은 피한다
-function pickConcept(a, pool = BANK){
+function pickConcept(a, pool = BANK, def = ''){
   const text = a.title + ' ' + a.lead;
   const score = c => c.keys.reduce((n, k) => n + (a.title.includes(k) ? 3 : 0) + (text.includes(k) ? (k.length >= 3 ? 2 : 1) : 0), 0);
   const hash = [...a.title].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
@@ -122,13 +122,13 @@ function pickConcept(a, pool = BANK){
   const relOld = related.filter(x => HISTORY[x.c.term]).sort((x, y) => HISTORY[x.c.term].localeCompare(HISTORY[y.c.term]) || y.s - x.s);
   const anyFresh = rank(open.filter(c => !HISTORY[c.term]));
   // 제목에 개념 키워드가 직접 들어 있으면(점수 3 이상) 최근에 썼더라도 관련성을 우선한다(앱의 '심화 설명'이 겹침을 보완)
-  const strong = related.find(x => x.s >= 3);
+  const strong = related.find(x => x.s >= 3) || (!related.length && def && open.find(c => c.term.includes(def)) ? { c: open.find(c => c.term.includes(def)) } : null);   // 키워드가 하나도 안 맞으면 엉뚱한 개념 대신 그 분야의 기본 개념
   const best = (strong || relFresh[0] || relOld[0] || anyFresh[0] || rank(open.length ? open : pool)[0]).c;
   USED_TODAY.add(best.term); HISTORY[best.term] = TODAY;
   return best;
 }
-function fromBank(a, pool){
-  const c = pickConcept(a, pool);
+function fromBank(a, pool, def){
+  const c = pickConcept(a, pool, def);
   const sents = (a.lead.match(/[^.!?。]+[.!?。]?/g) || []).map(x => x.trim()).filter(x => x.length > 8).slice(0, 3);
   const lv = ['기초', '중급', '심화'][(c.level || 2) - 1];
   // 어려운 순서 문제가 있으면 우선, 나머지는 섞어 3문항
@@ -321,7 +321,7 @@ const SECTIONS = {
       : /목표주가|목표가|리포트|투자의견|커버리지|애널리스트/.test(t) ? ['report', '📑 리포트(참고)']
       : ['etc', '📰 업종·이슈'],
     rank: { market: 0, earn: 1, etc: 2, report: 3 },
-    pool: /자사주|PER|PBR|배당|공매도|ETF|코스피|시가총액|영업이익률|기업공개|IPO|반도체|AI 투자|가상자산|신용등급/,
+    def: '코스피', pool: /자사주|PER|PBR|배당|공매도|ETF|코스피|시가총액|영업이익률|기업공개|IPO|반도체|AI 투자|가상자산|신용등급/,
     hint: '증시 기사입니다. 주식 초보자가 기사를 읽는 힘(시황·실적·공시·지표 해석)을 기르는 데 초점을 두고, 특정 종목의 매수·매도·목표가를 권유하는 표현은 절대 쓰지 마세요. 개념은 PER·PBR·배당·공매도·ETF·시가총액·영업이익·수급 등 증시 용어 중에서 고르세요.',
   },
   realty: {
@@ -336,7 +336,7 @@ const SECTIONS = {
       : /집값|매매|전세|월세|실거래|거래량|상승|하락|시세|호가|신고가|가격|주간|아파트값|전셋값/.test(t) ? ['market', '📈 시장·시세']
       : ['etc', '📰 이슈'],
     rank: { policy: 0, sale: 1, market: 2, etc: 3 },
-    pool: /청약|전세|주담대|재건축|취득세|미분양|실거래|갭투자|DSR|공시가격|기준금리/,
+    def: '실거래가', pool: /청약|전세|주담대|재건축|취득세|미분양|실거래|갭투자|DSR|공시가격|기준금리/,
     hint: '부동산 기사입니다. 부동산 초보자가 정책·세금·시세·청약·대출 기사를 읽는 힘을 기르는 데 초점을 두되, 예시와 설명은 수도권(서울·경기·인천) 상황을 중심으로 하고, 특정 지역·단지의 매수·매도·투자를 권유하는 표현은 절대 쓰지 마세요. 개념은 청약, 전세·전세가율, 주담대 금리, 재건축·재개발, 취득세·양도세, 미분양·공급, 실거래가·호가, 갭투자, DSR·LTV 등 부동산 용어 중에서 고르세요.',
   },
 };
@@ -392,7 +392,7 @@ async function sectionLessons(cfg, list){
   for (const x of targets){
     if (process.env.GEMINI_API_KEY) await sleep(7000);
     const art = { title: x.title, lead: x.lead || x.title, hint: cfg.hint };
-    const ai = (await gemini(art)) || fromBank(art, poolC.length >= 3 ? poolC : BANK);
+    const ai = (await gemini(art)) || fromBank(art, poolC.length >= 3 ? poolC : BANK, cfg.def);
     Object.assign(x, { question: ai.question || '', summary: ai.summary?.length ? ai.summary : [x.lead || x.title], concept: ai.concept || null,
       miniQuiz: ai.miniQuiz || null, quiz: ai.quiz || [], searchQuery: ai.searchQuery || x.title });
     Object.assign(x, await mediaFor(x.searchQuery, x.title)); x.searchQueries = [x.searchQuery, x.title + ' 해설'];
